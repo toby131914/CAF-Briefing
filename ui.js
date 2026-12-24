@@ -3,7 +3,7 @@ const tabs=['幻象 2000','F-16','IDF'], esc=v=>String(v??'').replaceAll('&','&a
 const btn=(a,t,c='',id='')=>`<button type="button" data-a="${a}" data-id="${id}" class="${c}">${t}</button>`
 const input=(k,t,v='',type='text',opts='required maxlength="80"')=>`<label>${t}<input name="${k}" type="${type}" value="${esc(v)}" ${opts}></label>`
 const num=(k,t,v)=>input(k,t,v,'number','required min="0" step="any" max="'+(k==='radius'?5000:200000)+'"')
-const fmt=v=>Number(v).toLocaleString('en-US',{maximumFractionDigits:4}),date=t=>new Date(t.replace(' ','T')+'Z').toLocaleString('zh-TW',{hour12:false})
+const fmt=v=>Number(v).toLocaleString('en-US',{maximumFractionDigits:4}),date=t=>new Date(t.slice(0,19).replace(' ','T')+'Z').toLocaleString('zh-TW',{hour12:false})
 let data, admin, tab=0, id, wi=0, query='', mode='all', plane, weapon, draft, timer, angle=.65, tilt=.44, zoom=1
 function msg(t){clearTimeout(timer);(modal.open?modal:document.body).append(toast);toast.textContent=t;toast.hidden=false;timer=setTimeout(()=>toast.hidden=true,3500)}
 async function api(op,d={}){
@@ -14,7 +14,7 @@ async function api(op,d={}){
 }
 function login(){
  modal.close();data=null;query='';mode='all';tab=wi=0;id=null
- main.innerHTML=`<div class="auth"><div class="stack"><small>CAF　 /　 AIR INTELLIGENCE</small><h1>戰術情報提示系統</h1><div class="hero grid"><img src="jet.svg" alt="飛機線稿"></div></div><section class="stack"><small>01　/　 SIGN IN</small><h2>登入系統</h2><form id="login">${input('account','帳號','','text','required autocomplete="username"')}${input('password','密碼','','password','required autocomplete="current-password"')}<button class="primary">登入　→</button></form><p>本機展示版　·　僅供非機敏資料使用</p></section></div>`
+ main.innerHTML=`<div class="auth"><div class="stack"><small>CAF　 /　 AIR INTELLIGENCE</small><h1>戰術情報提示系統</h1><div class="hero grid"><img src="jet.svg" alt="飛機線稿"></div></div><section class="stack"><small>01　/　 SIGN IN</small><h2>登入系統</h2><form id="login">${input('account','帳號','','text','required autocomplete="username"')}${input('password','密碼','','password','required autocomplete="current-password"')}<button class="primary">登入　→</button></form><p>雲端展示版　·　僅限虛構測試資料</p></section></div>`
 }
 async function refresh(op='state',d={}){
  data=await api(op,d);admin=data.me.role==='admin'
@@ -36,7 +36,7 @@ function list(){
 }
 function detail(){
  let p=plane;weapon=p.weapons[wi]||p.weapons[wi=0];let w=weapon
- $('#detail').innerHTML=`<article class="summary"><img class="cover grid" src="${p.photo||'jet.svg'}" alt="${p.photo?'機型照片':'通用示意圖'}"><div class="stack"><div class="bar"><div class="row"><h2>${esc(p.name)}</h2>${p.demo?'<span class="badge">虛構範例</span>':''}<p>${esc(p.kind)}</p></div>${admin?btn('edit','編輯資料'):''}</div><p class="copy">${esc(p.specs)||'尚無性能諸元'}</p><p>建檔 ${date(p.created)}　｜　更新 ${date(p.updated)} · ${esc(p.editor)}</p></div></article>
+ $('#detail').innerHTML=`<article class="summary"><img class="cover grid" src="${p.photo||'jet.svg'}" alt="${p.photo?'機型照片':'通用示意圖'}"><div class="stack"><div class="bar"><div class="row"><h2>${esc(p.name)}</h2>${p.demo?'<span class="badge">展示資料</span>':''}<p>${esc(p.kind)}</p></div>${admin?btn('edit','編輯資料'):''}</div><p class="copy">${esc(p.specs)||'尚無性能諸元'}</p><p>建檔 ${date(p.created)}　｜　更新 ${date(p.updated)} · ${esc(p.editor)}</p></div></article>
  <section class="stack"><div class="bar"><h3>武器系統</h3><div class="row">${p.weapons.map((v,i)=>btn('weapon',esc(v.name),wi===i?'selected':'',i)).join('')||'尚未登錄'}</div></div>${w?.info?'<p class="copy">'+esc(w.info)+'</p>':''}
  <div class="bar"><h3>三維交戰區示意</h3><div class="row">${btn('minus','−')}${btn('plus','＋')}${btn('reset','重設視角')}</div></div>
  <div class="stats"><div><p>飛行航高 · ft</p><strong>${fmt(p.alt)}</strong></div>${w?`<div><p>交戰高度 · ft</p><strong>${fmt(w.low)} – ${fmt(w.high)}</strong></div><div><p>最大水平射程 · km</p><strong>${fmt(w.radius)}</strong></div>`:''}</div>
@@ -87,10 +87,10 @@ function show(title,body){
 }
 const roles=v=>'<select name="role"><option value="user">一般用戶</option><option value="admin" '+(v==='admin'?'selected':'')+'>管理者</option></select>'
 function users(){
- show('帳號管理',`<form id="add"><div class="split">${input('account','新增帳號')}${input('name','顯示名稱')}${input('password','初始密碼','','password','required minlength="8" maxlength="128"')}<label>權限${roles()}</label></div><button class="primary">新增帳號</button></form><br>`+data.users.map(u=>`<div class="bar strip"><div class="wide">${esc(u.name)}<p>${esc(u.account)}</p></div>${u.id===data.me.id?'目前登入 · 管理者':`<div data-user="${u.id}">${roles(u.role)}</div>${btn('remove','刪除','danger',u.id)}`}</div>`).join(''))
+ show('帳號管理',`<form id="add"><div class="split">${input('account','新增帳號')}${input('name','顯示名稱')}${input('password','初始密碼（至少 12 字元）','','password','required minlength="12" maxlength="128"')}<label>權限${roles()}</label></div><button class="primary">新增帳號</button></form><br>`+data.users.map(u=>`<div class="bar strip"><div class="wide">${esc(u.name)}<p>${esc(u.account)}</p></div>${u.id===data.me.id?'目前登入 · 管理者':`<div data-user="${u.id}">${roles(u.role)}</div>${btn('remove','刪除','danger',u.id)}`}</div>`).join(''))
 }
 function profile(){
- show('個人設定',`<form id="profile">${input('account','登入帳號',data.me.account)}${input('name','顯示名稱',data.me.name)}${input('current','目前密碼','','password')}${input('password','新密碼（留空維持原密碼）','','password','minlength="8" maxlength="128"')}<button class="primary">儲存變更</button></form>`)
+ show('個人設定',`<form id="profile">${input('account','登入帳號',data.me.account)}${input('name','顯示名稱',data.me.name)}${input('current','目前密碼','','password')}${input('password','新密碼（至少 12 字元，留空不變）','','password','minlength="12" maxlength="128"')}<button class="primary">儲存變更</button></form>`)
 }
 function addWeapon(w={name:'',info:'',radius:10,low:0,high:20000}){
  let el=document.createElement('section');el.className='stack system'
