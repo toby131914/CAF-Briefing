@@ -15,6 +15,7 @@ app.config.update(SECRET_KEY=secret, MAX_CONTENT_LENGTH=6000000,
 if local:
     IntegrityError=sqlite3.IntegrityError
 else:
+    import certifi
     import psycopg
     from psycopg.rows import dict_row
     IntegrityError=psycopg.IntegrityError
@@ -25,7 +26,7 @@ def connect():
         c.row_factory=sqlite3.Row
         return c
     return psycopg.connect(os.environ['DATABASE_URL'],row_factory=dict_row,
-                           sslmode='verify-full',sslrootcert='system',connect_timeout=15)
+                           sslmode='verify-full',sslrootcert=certifi.where(),connect_timeout=15)
 
 def init():
     pk='INTEGER PRIMARY KEY AUTOINCREMENT' if local else 'SERIAL PRIMARY KEY'
