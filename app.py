@@ -1,0 +1,142 @@
+import base64, io, json, math, os, secrets, sqlite3, time
+from pathlib import Path
+from flask import Flask, request, session, jsonify, abort, send_from_directory
+from werkzeug.security import generate_password_hash, check_password_hash
+from PIL import Image, ImageOps
+
+root = Path(__file__).resolve().parent
+db = root / 'caf.sqlite'
+app = Flask(__name__, static_folder=None)
+app.config.update(SECRET_KEY=secrets.token_bytes(32), MAX_CONTENT_LENGTH=6000000,
+                  SESSION_COOKIE_SAMESITE='Strict', PERMANENT_SESSION_LIFETIME=3600)
+
+def connect():
+    c=sqlite3.connect(db)
+    c.row_factory=sqlite3.Row
+    return c
+
+def init():
+    with connect() as c:
+        c.execute('CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY AUTOINCREMENT, account TEXT UNIQUE COLLATE NOCASE, name TEXT, password TEXT, role TEXT, version INT DEFAULT 1)')
+        c.execute('CREATE TABLE IF NOT EXISTS planes(id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT, created DEFAULT CURRENT_TIMESTAMP, updated DEFAULT CURRENT_TIMESTAMP, editor TEXT, version INT DEFAULT 1)')
+        if not c.execute('SELECT 1 FROM users').fetchone():
+            c.execute("INSERT INTO users(account,name,password,role) VALUES('admin','管理者',?,'admin')",(generate_password_hash('admin123'),))
+            for i,tabs in enumerate([[0,1,2],[0,2],[1,2]]):
+                d=dict(name=['AX-01','BX-02','CX-03'][i],kind=['多用途戰機','攔截機','多用途戰機'][i],tabs=tabs,alt=20000+i*5000,
+                       specs='虛構教學資料｜單座、雙發動機。所有數值僅供介面測試。',photo='',demo=True,
+                       weapons=[dict(name='W-0'+str(n),info='模擬系統 '+str(n),radius=20+10*n,low=5000,high=30000+n*5000) for n in [1,i+2]])
+                c.execute("INSERT INTO planes(data,editor) VALUES(?,'admin')",(json.dumps(d),))
+
+def valid(ok,msg='請確認輸入格式與數值範圍'):
+    if not ok: raise ValueError(msg)
+
+def field(d,k,size=80,optional=False):
+    v=d.get(k,'')
+    valid(isinstance(v,str) and len(v)<=size and (optional or v.strip()))
+    return v.strip()
+
+def number(d,k,maximum):
+    v=d.get(k)
+    valid(type(v) in (float,int) and 0<=v<=maximum)
+    return v
+
+def plane(d):
+    tabs=d['tabs']
+    valid(isinstance(tabs,list) and tabs and all(type(i)==int and i in range(3) for i in tabs),'請選擇提示對象')
+    ws=[]
+    valid(isinstance(d['weapons'],list) and len(d['weapons'])<=50)
+    for w in d['weapons']:
+        a,b,r=number(w,'low',200000),number(w,'high',200000),number(w,'radius',5000)
+        valid(a<b and r>0,'上限須高於下限，射程須大於零')
+        ws.append(dict(name=field(w,'name'),info=field(w,'info',2000,True),low=a,high=b,radius=r))
+    photo=d.get('photo','')
+    if photo:
+        try:
+            im=Image.open(io.BytesIO(base64.b64decode(photo.split(',',1)[1],validate=True)),formats=['JPEG','PNG','WEBP'])
+            valid(im.width*im.height<=20000000)
+            im.thumbnail((1280,900))
+            buf=io.BytesIO()
+            ImageOps.exif_transpose(im).convert('RGB').save(buf,'JPEG',quality=90)
+            photo='data:image/jpeg;base64,'+base64.b64encode(buf.getvalue()).decode()
+        except Exception: raise ValueError('圖片無法讀取或超過 2,000 萬畫素')
+    return dict(name=field(d,'name'),kind=field(d,'kind'),tabs=tabs,alt=number(d,'alt',200000),
+                specs=field(d,'specs',5000,True),photo=photo,demo=bool(d.get('demo')),weapons=ws)
+
+@app.after_request
+def headers(r):
+    r.headers.update({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"})
+    return r
+
+@app.route('/')
+@app.route('/<file>')
+def index(file='index.html'):
+    if file not in ['index.html','style.css','ui.js','jet.svg']: abort(404)
+    return send_from_directory(root,file)
+
+fails=[]
+@app.post('/api/<op>')
+def api(op):
+    if request.host!='127.0.0.1:5088' or request.headers.get('X-CAF')!='1' or not request.is_json: abort(403)
+    try:
+        d=request.json
+        with connect() as c:
+            q=c.execute
+            if op=='logout':
+                session.clear()
+                return {}
+            if op=='login':
+                now=time.monotonic()
+                fails[:]=[t for t in fails if t>now-60]
+                valid(len(fails)<10,'請稍候一分鐘再試')
+                row=q('SELECT * FROM users WHERE account=?',(field(d,'account'),)).fetchone()
+                if not row or not check_password_hash(row['password'],d['password']):
+                    fails.append(now)
+                    raise ValueError('帳號或密碼錯誤')
+                session.clear()
+                session.permanent=True
+                session.update(uid=row['id'],ver=row['version'])
+            c.execute('BEGIN IMMEDIATE')
+            u=q('SELECT * FROM users WHERE id=? AND version=?',(session.get('uid'),session.get('ver'))).fetchone()
+            if not u: return {'error':'請重新登入'},401
+            admin=u['role']=='admin'
+            if op in ('login','state'):
+                public=lambda x:{k:x[k] for k in ('id','account','name','role')}
+                return jsonify(me=public(u),users=[public(x) for x in q('SELECT * FROM users')] if admin else [],
+                  planes=[dict(json.loads(x['data']),**{k:x[k] for k in ('id','created','updated','editor','version')}) for x in q('SELECT * FROM planes ORDER BY id')])
+            if op=='profile':
+                valid(check_password_hash(u['password'],d['current']),'目前密碼錯誤')
+                pw=d['password']
+                valid(not pw or 8<=len(pw)<=128,'新密碼需 8 至 128 字元')
+                q('UPDATE users SET account=?,name=?,password=?,version=version+1 WHERE id=?',(field(d,'account'),field(d,'name'),generate_password_hash(pw) if pw else u['password'],u['id']))
+                session['ver']+=1
+                return {}
+            if not admin: return {'error':'權限不足'},403
+            if op=='add':
+                valid(8<=len(d['password'])<=128 and d['role'] in ('admin','user'))
+                q('INSERT INTO users(account,name,password,role) VALUES(?,?,?,?)',(field(d,'account'),field(d,'name'),generate_password_hash(d['password']),d['role']))
+            elif op in ('role','remove'):
+                valid(int(d['id'])!=u['id'],'不可變更自己的權限或刪除自己')
+                if op=='remove': q('DELETE FROM users WHERE id=?',(d['id'],))
+                else:
+                    valid(d['role'] in ('admin','user'))
+                    q('UPDATE users SET role=?,version=version+1 WHERE id=?',(d['role'],d['id']))
+            elif op=='save':
+                values=(json.dumps(plane(d)),u['account'])
+                if not d.get('id'):
+                    return {'id':q('INSERT INTO planes(data,editor) VALUES(?,?)',values).lastrowid}
+                valid(q('UPDATE planes SET data=?,editor=?,updated=CURRENT_TIMESTAMP,version=version+1 WHERE id=? AND version=?',values+(d['id'],d['version'])).rowcount,'資料已變動，請重新整理')
+                return {'id':d['id']}
+            elif op=='delete':
+                valid(q('DELETE FROM planes WHERE id=? AND version=?',(d['id'],d['version'])).rowcount,'請重新整理')
+            else: abort(404)
+            return {}
+    except sqlite3.IntegrityError: return {'error':'帳號已存在'},409
+    except ValueError as e: return {'error':str(e)},400
+    except (TypeError,AttributeError,KeyError): return {'error':'欄位格式錯誤'},400
+
+if __name__=='__main__':
+    init()
+    if '--open' in __import__('sys').argv:
+        import threading, webbrowser
+        threading.Timer(1,lambda:webbrowser.open('http://127.0.0.1:5088')).start()
+    app.run(host='127.0.0.1',port=5088)
